@@ -1058,7 +1058,7 @@ RSpec.describe TansParser::Selector do
       write_text(grid, 0, 0, "[Tab1]", underline: true)
       write_text(grid, 0, 7, "[Tab2]")
       selector = described_class.new(make_state(grid: grid))
-      focused = selector.tabs.find { |t| t.focused }
+      focused = selector.tabs.find(&:focused)
       expect(focused.confidence).to eq(0.75) # 0.7 + 0.05
     end
 

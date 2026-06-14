@@ -8,7 +8,7 @@ def build_state(fill, rows, cols)
   grid = Array.new(rows) do |r|
     Array.new(cols) do |c|
       { char: (c < 30 ? fill : " "), fg: r < 3 ? "default" : "white",
-        bg: "default", bold: r.zero?, italic: false, underline: false, blink: false }
+        bg: "default", bold: r.zero?, italic: false, underline: false, blink: false, }
     end
   end
   TansParser::State.new(size: { rows: rows, cols: cols }, cursor: { row: 0, col: 0 }, rows: grid)

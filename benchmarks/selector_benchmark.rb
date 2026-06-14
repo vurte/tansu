@@ -5,11 +5,17 @@ require "benchmark/ips"
 require_relative "../lib/tans-parser"
 
 def grid(rows, cols)
-  Array.new(rows) { Array.new(cols) { { char: " ", fg: "default", bg: "default", bold: false, italic: false, underline: false } } }
+  Array.new(rows) do
+    Array.new(cols) do
+      { char: " ", fg: "default", bg: "default", bold: false, italic: false, underline: false }
+    end
+  end
 end
 
 def write(g, r, c, s, **opts)
-  s.chars.each_with_index { |ch, i| g[r][c + i] = { char: ch, fg: "default", bg: "default", bold: false, italic: false, underline: false }.merge(opts) }
+  s.chars.each_with_index do |ch, i|
+    g[r][c + i] = { char: ch, fg: "default", bg: "default", bold: false, italic: false, underline: false }.merge(opts)
+  end
 end
 
 g = grid(24, 80)

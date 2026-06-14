@@ -13,9 +13,9 @@ require_relative "../lib/tans-parser"
 PLAIN_TEXT = "hello world\n" * 24
 PLAIN_TEXT.freeze
 
-ANSI_COLORS = Array.new(24) { |i|
+ANSI_COLORS = Array.new(24) do |i|
   "\e[#{31 + (i % 6)}mLine #{i + 1}: some colored output here\e[0m\n"
-}.join.freeze
+end.join.freeze
 
 ANSI_CURSOR = "First line\n" \
               "\e[2;5HSecond line at (2,5)\n" \
@@ -25,12 +25,12 @@ ANSI_CURSOR = "First line\n" \
               "\e[4CFour to the right\n" * 5
 ANSI_CURSOR.freeze
 
-COMPLEX_ANSI = Array.new(24) { |i|
+COMPLEX_ANSI = Array.new(24) do |i|
   "\e[1;#{31 + (i % 6)}mBold #{i + 1}: \e[4munderlined\e[24m text " \
-  "\e[48;5;#{ (i * 10) % 256 }m  BG color  \e[0m\n"
-}.join.freeze
+    "\e[48;5;#{(i * 10) % 256}m  BG color  \e[0m\n"
+end.join.freeze
 
-DIALOG_OUTPUT = <<~ANSI.freeze
+DIALOG_OUTPUT = <<~ANSI
   \e[2J\e[H
   ╭─ Commands ─────────────────────────────╮
   │                                        │
