@@ -219,6 +219,18 @@ module TansParser
         DEFAULT_CELL
       end
     end
+
+    # Convenience: parse raw ANSI output directly into a State instance.
+    #
+    #   state = TansParser::State.from_ansi(raw_output, rows: 24, cols: 80)
+    #   state.find_text("error")
+    #
+    # Equivalent to:
+    #   data = TansParser::ANSIParser.parse(raw_output, rows: 24, cols: 80)
+    #   state = TansParser::State.new(data)
+    def self.from_ansi(raw, rows = 40, cols = 120)
+      new(ANSIParser.parse(raw, rows, cols))
+    end
   end
 end
 # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity

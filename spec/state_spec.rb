@@ -563,4 +563,55 @@ RSpec.describe TansParser::State do
       expect(diff.size).to eq(1)
     end
   end
+
+  describe ".from_ansi" do
+    it "parses raw ANSI output directly into a State" do
+      state = described_class.from_ansi("Hello", 3, 20)
+      expect(state).to be_a(TansParser::State)
+      expect(state.rows).to eq(3)
+      expect(state.cols).to eq(20)
+      expect(state.grid[0][0][:char]).to eq("H")
+    end
+
+    it "works with default dimensions" do
+      state = described_class.from_ansi("Hello World")
+      expect(state.rows).to eq(40) # default
+      expect(state.cols).to eq(120) # default
+    end
+
+    it "handles empty input" do
+      state = described_class.from_ansi("", 1, 10)
+      expect(state.grid[0].map { |c| c[:char] }.join).to eq(" " * 10)
+    end
+
+    it "handles ANSI sequences" do
+      state = described_class.from_ansi("\e[32mgreen\e[0m", 1, 10)
+      expect(state.grid[0][0][:fg]).to eq("green")
+    end
+  end
+
+  describe "TansParser.parse" do
+    it "parses raw ANSI output directly into a State" do
+      state = TansParser.parse("Hello", 3, 20)
+      expect(state).to be_a(TansParser::State)
+      expect(state.rows).to eq(3)
+      expect(state.grid[0][0][:char]).to eq("H")
+    end
+
+    it "is equivalent to ANSIParser.parse + State.new" do
+      raw = "Hello World\nSecond line"
+      direct = TansParser.parse(raw, 5, 30)
+      via_data = TansParser::State.new(TansParser::ANSIParser.parse(raw, 5, 30))
+      expect(direct.rows).to eq(via_data.rows)
+      expect(direct.grid[0][0][:char]).to eq(via_data.grid[0][0][:char])
+    end
+
+    it "returns same result as State.from_ansi" do
+      raw = "Hello\e[31mRed\e[0m"
+      state1 = TansParser.parse(raw, 1, 20)
+      state2 = TansParser::State.from_ansi(raw, 1, 20)
+      expect(state1.grid[0][0][:char]).to eq(state2.grid[0][0][:char])
+      expect(state1.grid[0][5][:fg]).to eq(state2.grid[0][5][:fg])
+    end
+  end
 end
