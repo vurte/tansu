@@ -150,6 +150,7 @@ module TansParser
 
       mouse_mode = :none
       mouse_format = :normal
+      active_hyperlink = nil
 
       # Strip everything before the last full clear (if any)
       # to avoid accumulated garbage
@@ -157,10 +158,29 @@ module TansParser
 
       i = 0
       while i < processed.bytesize
-        if processed[i] == "\e" && processed[i + 1] == "["
+        if processed[i] == "\e" && processed[i + 1] == "]"
+          # OSC sequence (Operating System Command) — terminated by BEL (\a) or ST (\e\\)
+          j = i + 2
+          j += 1 while j < processed.bytesize && processed[j] != "\a" &&
+                       !(processed[j] == "\e" && processed[j + 1] == "\\")
+          osc_content = processed[(i + 2)..(j - 1)] || ""
+
+          # Only handle OSC 8 (hyperlinks)
+          if osc_content.start_with?("8;")
+            # Format: 8;params;URL  — params are optional key=value pairs before second semicolon
+            without_type = osc_content[2..] # strip "8;"
+            semicolons = without_type.split(";")
+            # URL is everything after the first semicolon (params come before it)
+            url = semicolons.length > 1 ? semicolons.drop(1).join(";") : ""
+            active_hyperlink = url.empty? ? nil : url
+          end
+
+          # Advance past the terminator
+          i = j + (processed[j] == "\a" ? 1 : 2)
+        elsif processed[i] == "\e" && processed[i + 1] == "["
           # Find end of CSI sequence
           j = i + 2
-          j += 1 while j < processed.bytesize && !processed[j].match?(/[A-HJ-KP-SX@`fhlmnRrsuq]/)
+          j += 1 while j < processed.bytesize && !processed[j].match?(/[A-HJ-KP-TX@`fhlmnRrsuq]/)
           seq = processed[i..j]
 
           dsr, new_saved, action = _apply_csi(seq, cursor, attrs, grid, rows, cols, saved_cursor, scroll_region)
@@ -295,6 +315,11 @@ module TansParser
             cell[:char] = mapped_char
             cell[:width] = char_width
             cell.merge!(attrs)
+            if active_hyperlink
+              cell[:hyperlink] = active_hyperlink
+            else
+              cell.delete(:hyperlink)
+            end
             # Clear continuation cells for wide characters
             (1...char_width).each do |off|
               cont = grid[cursor[:row]][cursor[:col] + off]
@@ -426,7 +451,7 @@ module TansParser
     def self._apply_csi(seq, cursor, attrs, grid, rows, cols, saved_cursor, scroll_region)
       # Strip leading escape char if present
       cleaned = seq.sub(/^\e/, "")
-      match = cleaned.match(/^\[(\??)([\d;]*)( ?)([A-HJ-KP-SX@`fhlmnRrsuq])$/)
+      match = cleaned.match(/^\[(\??)([\d;]*)( ?)([A-HJ-KP-TX@`fhlmnRrsuq])$/)
       return [false, nil, {}] unless match
 
       is_private = (match[1] == "?")
@@ -456,6 +481,20 @@ module TansParser
         n = params[0] || 1
         n = 1 if n.zero?
         cursor[:col] = [cursor[:col] - n, 0].max
+      when "G", "`" # CHA / HPA — Cursor Horizontal Absolute
+        n = params[0] || 1
+        n = 1 if n.zero?
+        cursor[:col] = (n - 1).clamp(0, cols - 1)
+      when "E" # CNL — Cursor Next Line
+        n = params[0] || 1
+        n = 1 if n.zero?
+        cursor[:row] = [cursor[:row] + n, rows - 1].min
+        cursor[:col] = 0
+      when "F" # CPL — Cursor Previous Line
+        n = params[0] || 1
+        n = 1 if n.zero?
+        cursor[:row] = [cursor[:row] - n, 0].max
+        cursor[:col] = 0
       when "H", "f" # CUP — Cursor Position
         r = (params[0] || 1) - 1
         c = (params[1] || 1) - 1
@@ -488,6 +527,28 @@ module TansParser
 
           grid[cursor[:row]][cursor[:col] + i][:char] = " "
         end
+      when "@" # ICH — Insert Characters
+        n = params[0] || 1
+        n = 1 if n.zero?
+        n = [n, cols - cursor[:col]].min
+        row = grid[cursor[:row]]
+        (cols - 1).downto(cursor[:col] + n) do |ci|
+          row[ci] = row[ci - n]
+        end
+        n.times do |i|
+          row[cursor[:col] + i] = default_cell.dup
+        end
+      when "P" # DCH — Delete Characters
+        n = params[0] || 1
+        n = 1 if n.zero?
+        n = [n, cols - cursor[:col]].min
+        row = grid[cursor[:row]]
+        (cursor[:col]...(cols - n)).each do |ci|
+          row[ci] = row[ci + n]
+        end
+        ((cols - n)...cols).each do |ci|
+          row[ci] = default_cell.dup
+        end
       when "s" # DECSC — Save Cursor (CSI variant)
         new_saved = { row: cursor[:row], col: cursor[:col] }
       when "u" # DECRC — Restore Cursor (CSI variant)
@@ -509,6 +570,32 @@ module TansParser
         end
         cursor[:row] = 0
         cursor[:col] = 0
+      when "S" # SU — Scroll Up
+        n = params[0] || 1
+        n = 1 if n.zero?
+        region_top = scroll_region[:top]
+        region_bottom = scroll_region[:bottom]
+        region_size = region_bottom - region_top + 1
+        n = [n, region_size].min
+        (region_top..(region_bottom - n)).each do |ri|
+          grid[ri] = grid[ri + n]
+        end
+        ((region_bottom - n + 1)..region_bottom).each do |ri|
+          grid[ri] = Array.new(cols) { default_cell.dup }
+        end
+      when "T" # SD — Scroll Down
+        n = params[0] || 1
+        n = 1 if n.zero?
+        region_top = scroll_region[:top]
+        region_bottom = scroll_region[:bottom]
+        region_size = region_bottom - region_top + 1
+        n = [n, region_size].min
+        region_bottom.downto(region_top + n) do |ri|
+          grid[ri] = grid[ri - n]
+        end
+        ((region_top)...(region_top + n)).each do |ri|
+          grid[ri] = Array.new(cols) { default_cell.dup }
+        end
       when "h"
         if is_private
           params.each do |p|
@@ -598,9 +685,7 @@ module TansParser
             color = params[i + 2]
             attrs[:fg] = "color#{color}"
             i += 2
-          # :nocov:
           elsif params[i + 1] == 2
-            # :nocov:
             r = params[i + 2]
             g = params[i + 3]
             b = params[i + 4]

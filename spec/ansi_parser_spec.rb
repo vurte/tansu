@@ -60,6 +60,15 @@ RSpec.describe TansParser::ANSIParser do
       expect(state[:rows][0][0][:fg]).to eq("#ff6432")
     end
 
+    it "handles malformed extended color gracefully" do
+      # Unknown subcode after 38; — 38 is ignored, remaining codes processed normally
+      # 3=italic, 10=ignored, 20=ignored, 30=black fg
+      state = described_class.parse("\e[38;3;10;20;30mtext\e[0m", 10, 40)
+      expect(state[:rows][0][0][:char]).to eq("t")
+      expect(state[:rows][0][0][:italic]).to be true
+      expect(state[:rows][0][0][:fg]).to eq("black")
+    end
+
     it "handles scrolling overflow" do
       # Fill more lines than the screen height
       state = described_class.parse((1..15).map { |i| "line_#{i}" }.join("\n"), 10, 40)
@@ -810,20 +819,20 @@ RSpec.describe TansParser::ANSIParser do
     end
 
     it "handles unhandled CSI commands as no-ops" do
-      state = described_class.parse("a\e[Eb\e[Fc\e[Gd", 10, 40)
+      state = described_class.parse("a\e[Qb\e[Qc\e[Qd", 10, 40)
       line = state[:rows][0].map { |c| c[:char] }.join.strip
       expect(line).to eq("abcd")
     end
 
-    it "handles CSI with unhandled command letter (P and S)" do
-      state = described_class.parse("ab\e[Pcd", 10, 40)
+    it "handles CSI with unhandled command letter (Q)" do
+      state = described_class.parse("ab\e[Qcd", 10, 40)
       line = state[:rows][0].map { |c| c[:char] }.join.strip
       expect(line).to eq("abcd")
     end
 
     it "handles malformed CSI sequence" do
-      state = described_class.parse("a\e[Tb", 10, 40)
-      # T is not in the CSI command regex, so regex doesn't match
+      state = described_class.parse("a\e[Ub", 10, 40)
+      # U is not in the CSI command regex, so regex doesn't match
       line = state[:rows][0].map { |c| c[:char] }.join.strip
       expect(line).to include("a")
     end
@@ -1069,6 +1078,352 @@ RSpec.describe TansParser::ANSIParser do
       grid[0][0][:char] = "X"
       described_class._erase_line({ row: 10, col: 0 }, grid, 5)
       expect(grid[0][0][:char]).to eq("X")
+    end
+  end
+
+  describe "OSC 8 hyperlinks" do
+    it "parses OSC 8 hyperlink and stores URL in affected cells" do
+      raw = "\e]8;;https://example.com\aLink text\e]8;;\a"
+      state = described_class.parse(raw, 3, 40)
+
+      # "Link text" should have the hyperlink URL
+      (0..8).each do |col|
+        cell = state[:rows][0][col]
+        expect(cell[:char]).to eq("Link text"[col])
+        expect(cell[:hyperlink]).to eq("https://example.com")
+      end
+
+      # Cells after the reset should NOT have hyperlink
+      expect(state[:rows][0][9][:hyperlink]).to be_nil
+      expect(state[:rows][0][9][:char]).to eq(" ")
+    end
+
+    it "resets hyperlink on OSC 8 close sequence" do
+      raw = "\e]8;;https://a.com\aAB\e]8;;\aCD"
+      state = described_class.parse(raw, 3, 40)
+
+      # "AB" has hyperlink
+      expect(state[:rows][0][0][:hyperlink]).to eq("https://a.com")
+      expect(state[:rows][0][1][:hyperlink]).to eq("https://a.com")
+
+      # "CD" does NOT have hyperlink
+      expect(state[:rows][0][2][:hyperlink]).to be_nil
+      expect(state[:rows][0][3][:hyperlink]).to be_nil
+    end
+
+    it "handles multiple distinct hyperlinks in sequence" do
+      raw = "\e]8;;https://first.com\aFirst\e]8;;\a \e]8;;https://second.com\aSecond\e]8;;\a"
+      state = described_class.parse(raw, 3, 40)
+
+      expect(state[:rows][0][0][:hyperlink]).to eq("https://first.com")
+      expect(state[:rows][0][1][:hyperlink]).to eq("https://first.com")
+      expect(state[:rows][0][2][:hyperlink]).to eq("https://first.com")
+      expect(state[:rows][0][3][:hyperlink]).to eq("https://first.com")
+      expect(state[:rows][0][4][:hyperlink]).to eq("https://first.com")
+
+      # Space between links (position 5)
+      expect(state[:rows][0][5][:hyperlink]).to be_nil
+
+      # Second link starts at position 6
+      expect(state[:rows][0][6][:hyperlink]).to eq("https://second.com")
+    end
+
+    it "handles OSC 8 with ST terminator (ESC backslash)" do
+      raw = "\e]8;;https://st.example\e\\ST Link\e]8;;\e\\"
+      state = described_class.parse(raw, 3, 40)
+
+      (0..6).each do |col|
+        expect(state[:rows][0][col][:hyperlink]).to eq("https://st.example")
+      end
+
+      expect(state[:rows][0][7][:hyperlink]).to be_nil
+    end
+
+    it "handles OSC 8 with parameters (id=...)" do
+      raw = "\e]8;id=myid;https://example.com/page\aLink\e]8;;\a"
+      state = described_class.parse(raw, 3, 40)
+
+      # Parameters before the second semicolon are ignored, URL is after second semicolon
+      expect(state[:rows][0][0][:hyperlink]).to eq("https://example.com/page")
+      expect(state[:rows][0][3][:hyperlink]).to eq("https://example.com/page")
+    end
+
+    it "cells without hyperlink do not have :hyperlink key" do
+      raw = "Plain text without any hyperlink"
+      state = described_class.parse(raw, 3, 40)
+
+      (0..25).each do |col|
+        expect(state[:rows][0][col]).not_to have_key(:hyperlink)
+      end
+    end
+
+    it "OSC 8 hyperlink spans multiple lines" do
+      raw = "\e]8;;https://multi.line\aLine1\nLine2\e]8;;\a"
+      state = described_class.parse(raw, 5, 40)
+
+      expect(state[:rows][0][0][:hyperlink]).to eq("https://multi.line")
+      expect(state[:rows][0][4][:hyperlink]).to eq("https://multi.line")
+      expect(state[:rows][1][0][:hyperlink]).to eq("https://multi.line")
+      expect(state[:rows][1][4][:hyperlink]).to eq("https://multi.line")
+      expect(state[:rows][1][5][:hyperlink]).to be_nil
+    end
+
+    it "ignores non-OSC-8 OSC sequences gracefully" do
+      # OSC 0 (window title) should be ignored
+      raw = "\e]0;Window Title\aNormal text"
+      state = described_class.parse(raw, 3, 40)
+
+      expect(state[:rows][0][0][:char]).to eq("N")
+      expect(state[:rows][0][0]).not_to have_key(:hyperlink)
+    end
+  end
+
+  describe "missing CSI sequence handlers" do
+    describe "CHA (Cursor Horizontal Absolute)" do
+      it "moves cursor to specified column" do
+        state = described_class.parse("AAAAA\e[3GX", 3, 10)
+        # Cursor was at col 5, CHA moves to col 2 (0-based), then writes X
+        expect(state[:rows][0][2][:char]).to eq("X")
+        expect(state[:rows][0][0][:char]).to eq("A")
+        expect(state[:rows][0][4][:char]).to eq("A")
+      end
+
+      it "defaults to column 1 when no parameter given" do
+        state = described_class.parse("hello\e[GX", 3, 10)
+        expect(state[:rows][0][0][:char]).to eq("X")
+      end
+
+      it "clamps to grid width" do
+        state = described_class.parse("\e[500GX", 3, 10)
+        expect(state[:rows][0][9][:char]).to eq("X")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("\e[0GX", 3, 10)
+        expect(state[:rows][0][0][:char]).to eq("X")
+      end
+    end
+
+    describe "HPA (Horizontal Position Absolute)" do
+      it "moves cursor to specified column (same as CHA)" do
+        state = described_class.parse("AAAAA\e[3`X", 3, 10)
+        expect(state[:rows][0][2][:char]).to eq("X")
+      end
+
+      it "defaults to column 1 when no parameter given" do
+        state = described_class.parse("hello\e[`X", 3, 10)
+        expect(state[:rows][0][0][:char]).to eq("X")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("hello\e[0`X", 3, 10)
+        expect(state[:rows][0][0][:char]).to eq("X")
+      end
+    end
+
+    describe "CNL (Cursor Next Line)" do
+      it "moves cursor down N rows and to column 1" do
+        state = described_class.parse("AAAAA\e[2EX", 5, 10)
+        expect(state[:cursor][:row]).to eq(2)
+        expect(state[:cursor][:col]).to eq(1)
+        expect(state[:rows][2][0][:char]).to eq("X")
+      end
+
+      it "defaults to 1 row when no parameter given" do
+        state = described_class.parse("AAAAA\e[EX", 5, 10)
+        expect(state[:cursor][:row]).to eq(1)
+        expect(state[:cursor][:col]).to eq(1)
+        expect(state[:rows][1][0][:char]).to eq("X")
+      end
+
+      it "clamps to bottom of grid" do
+        state = described_class.parse("\e[500EX", 3, 10)
+        expect(state[:cursor][:row]).to eq(2)
+        expect(state[:rows][2][0][:char]).to eq("X")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("\e[0EX", 5, 10)
+        expect(state[:cursor][:row]).to eq(1)
+        expect(state[:cursor][:col]).to eq(1)
+      end
+    end
+
+    describe "CPL (Cursor Previous Line)" do
+      it "moves cursor up N rows and to column 1" do
+        state = described_class.parse("\e[3BAAAAA\e[2FX", 5, 10)
+        expect(state[:cursor][:row]).to eq(1)
+        expect(state[:cursor][:col]).to eq(1)
+        expect(state[:rows][1][0][:char]).to eq("X")
+      end
+
+      it "defaults to 1 row when no parameter given" do
+        state = described_class.parse("\e[5BAAAAA\e[FX", 10, 10)
+        expect(state[:cursor][:row]).to eq(4)
+        expect(state[:cursor][:col]).to eq(1)
+      end
+
+      it "clamps to top of grid" do
+        state = described_class.parse("\e[2B\e[500FX", 5, 10)
+        expect(state[:cursor][:row]).to eq(0)
+        expect(state[:rows][0][0][:char]).to eq("X")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("\e[0FX", 5, 10)
+        # CPL moves cursor up 1 (default) to row 0, col 0; then writes X at col 0 → cursor col 1
+        expect(state[:cursor][:row]).to eq(0)
+        expect(state[:cursor][:col]).to eq(1)
+        expect(state[:rows][0][0][:char]).to eq("X")
+      end
+    end
+
+    describe "ICH (Insert Characters)" do
+      it "inserts blank characters at cursor, shifting right" do
+        state = described_class.parse("ABCDE\e[1D\e[3@", 3, 10)
+        # Cursor back 1 to col 4, insert 3 blanks
+        # Original: A B C D E _ _ _ _ _
+        # After ICH 3 at col 4: A B C D _ _ _ E _ _
+        expect(state[:rows][0][0][:char]).to eq("A")
+        expect(state[:rows][0][1][:char]).to eq("B")
+        expect(state[:rows][0][2][:char]).to eq("C")
+        expect(state[:rows][0][3][:char]).to eq("D")
+        expect(state[:rows][0][4][:char]).to eq(" ")
+        expect(state[:rows][0][5][:char]).to eq(" ")
+        expect(state[:rows][0][6][:char]).to eq(" ")
+        expect(state[:rows][0][7][:char]).to eq("E")
+      end
+
+      it "defaults to 1 character when no parameter given" do
+        state = described_class.parse("ABC\e[1D\e[@X", 3, 10)
+        # Move back to col 2, insert 1 blank
+        # A B C _ _ → A B _ C _ _, then write X at col 2
+        expect(state[:rows][0][2][:char]).to eq("X")
+      end
+
+      it "clamps to remaining columns" do
+        state = described_class.parse("ABC\e[1D\e[500@", 3, 10)
+        # At col 2, 8 remaining columns — should insert 8 blanks
+        expect(state[:rows][0][2][:char]).to eq(" ")
+        expect(state[:rows][0][9][:char]).to eq(" ")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("ABC\e[1D\e[0@X", 3, 10)
+        # n=0 → defaults to 1, inserts 1 blank at col 2
+        expect(state[:rows][0][2][:char]).to eq("X")
+      end
+    end
+
+    describe "DCH (Delete Characters)" do
+      it "deletes characters at cursor, shifting left" do
+        state = described_class.parse("ABCDE\e[1D\e[2P", 3, 10)
+        # Cursor at col 5, move back to col 4, delete 2 chars
+        # Original: A B C D E _ _ _ _ _
+        # After DCH 2 at col 4: A B C D _ _ _ _ _ _
+        expect(state[:rows][0][0][:char]).to eq("A")
+        expect(state[:rows][0][1][:char]).to eq("B")
+        expect(state[:rows][0][2][:char]).to eq("C")
+        expect(state[:rows][0][3][:char]).to eq("D")
+        expect(state[:rows][0][4][:char]).to eq(" ")
+        expect(state[:rows][0][9][:char]).to eq(" ")
+      end
+
+      it "defaults to 1 character when no parameter given" do
+        state = described_class.parse("ABC\e[1D\e[P", 3, 10)
+        expect(state[:rows][0][2][:char]).to eq(" ")
+      end
+
+      it "clamps to remaining columns" do
+        state = described_class.parse("ABC\e[500P", 3, 10)
+        # Cursor at col 3, DCH deletes from col 3 onwards — A,B,C at cols 0-2 remain
+        expect(state[:rows][0][0][:char]).to eq("A")
+        expect(state[:rows][0][1][:char]).to eq("B")
+        expect(state[:rows][0][2][:char]).to eq("C")
+        expect(state[:rows][0][3][:char]).to eq(" ")
+        expect(state[:rows][0][9][:char]).to eq(" ")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("ABCDE\e[1D\e[0P", 3, 10)
+        # n=0 → defaults to 1, deletes 1 char at col 4
+        expect(state[:rows][0][4][:char]).to eq(" ")
+      end
+    end
+
+    describe "SU (Scroll Up)" do
+      it "scrolls up within scroll region" do
+        state = described_class.parse("line1\nline2\nline3\e[S", 5, 10)
+        # SU: scroll up 1 in scroll region (full screen by default)
+        # line2 moves up to row 0, line3 to row 1, blank at row 4
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join).to eq("line2")
+        expect(state[:rows][1][0..4].map { |c| c[:char] }.join).to eq("line3")
+        expect(state[:rows][4][0..4].map { |c| c[:char] }.join.strip).to eq("")
+      end
+
+      it "defaults to 1 line when no parameter given" do
+        state = described_class.parse("A\nB\nC\e[S", 3, 4)
+        expect(state[:rows][0][0][:char]).to eq("B")
+        expect(state[:rows][1][0][:char]).to eq("C")
+      end
+
+      it "scrolls multiple lines" do
+        state = described_class.parse("line1\nline2\nline3\nline4\e[2S", 5, 10)
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join).to eq("line3")
+        expect(state[:rows][1][0..4].map { |c| c[:char] }.join).to eq("line4")
+        expect(state[:rows][4][0..4].map { |c| c[:char] }.join.strip).to eq("")
+      end
+
+      it "clamps scroll amount to region size" do
+        state = described_class.parse("line1\nline2\e[500S", 5, 10)
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join.strip).to eq("")
+        expect(state[:rows][4][0..4].map { |c| c[:char] }.join.strip).to eq("")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("line1\nline2\e[0S", 5, 10)
+        # n=0 → defaults to 1, scrolls up 1
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join).to eq("line2")
+      end
+    end
+
+    describe "SD (Scroll Down)" do
+      it "scrolls down within scroll region" do
+        state = described_class.parse("line1\nline2\nline3\e[T", 5, 10)
+        # SD: scroll down 1 in scroll region (full screen by default)
+        # line2 moves down to row 2, line1 to row 1, blank at row 0
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join.strip).to eq("")
+        expect(state[:rows][1][0..4].map { |c| c[:char] }.join).to eq("line1")
+        expect(state[:rows][2][0..4].map { |c| c[:char] }.join).to eq("line2")
+      end
+
+      it "defaults to 1 line when no parameter given" do
+        state = described_class.parse("A\nB\nC\e[T", 5, 4)
+        expect(state[:rows][0][0][:char]).to eq(" ")
+        expect(state[:rows][1][0][:char]).to eq("A")
+      end
+
+      it "scrolls multiple lines" do
+        state = described_class.parse("line1\nline2\nline3\nline4\e[2T", 5, 10)
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join.strip).to eq("")
+        expect(state[:rows][1][0..4].map { |c| c[:char] }.join.strip).to eq("")
+        expect(state[:rows][2][0..4].map { |c| c[:char] }.join).to eq("line1")
+        expect(state[:rows][3][0..4].map { |c| c[:char] }.join).to eq("line2")
+      end
+
+      it "clamps scroll amount to region size" do
+        state = described_class.parse("line1\nline2\e[500T", 5, 10)
+        expect(state[:rows][0][0..4].map { |c| c[:char] }.join.strip).to eq("")
+        expect(state[:rows][4][0..4].map { |c| c[:char] }.join.strip).to eq("")
+      end
+
+      it "handles zero parameter (n = 0)" do
+        state = described_class.parse("line1\nline2\e[0T", 5, 10)
+        # n=0 → defaults to 1, scrolls down 1
+        # line1→row1, line2→row2, row0 blank
+        expect(state[:rows][1][0..4].map { |c| c[:char] }.join).to eq("line1")
+        expect(state[:rows][2][0..4].map { |c| c[:char] }.join).to eq("line2")
+      end
     end
   end
 end

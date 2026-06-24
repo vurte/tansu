@@ -1,5 +1,46 @@
 # CHANGELOG
 
+## Unreleased
+
+- **Missing ANSI CSI sequence handlers** — 8 previously unhandled CSI sequences now implemented:
+  - `CHA` (Cursor Horizontal Absolute, `G`) — move cursor to specified column
+  - `HPA` (Horizontal Position Absolute, `` ` ``) — same as CHA
+  - `CNL` (Cursor Next Line, `E`) — move cursor down N rows, column 1
+  - `CPL` (Cursor Previous Line, `F`) — move cursor up N rows, column 1
+  - `ICH` (Insert Characters, `@`) — insert N blank characters at cursor, shifting right
+  - `DCH` (Delete Characters, `P`) — delete N characters at cursor, shifting left
+  - `SU` (Scroll Up, `S`) — scroll up N lines within scroll region
+  - `SD` (Scroll Down, `T`) — scroll down N lines within scroll region
+  - Added `T` to CSI command regex character group (`P-S` → `P-T`)
+  - All handlers respect default value (1), zero parameter (= 1), and clamp to valid ranges
+  - Updated "unhandled CSI commands" and "malformed CSI" tests to use unaffected command chars
+  - 24 new tests, 445 total, 100% line (974/974) and branch (473/473) coverage maintained
+  - Fixes [#8](https://gitlab.com/haluk786/tans-parser/-/issues/8)
+
+- **OSC 8 hyperlink support** — parse and preserve hyperlink URLs in cell data:
+  - `ANSIParser` now detects OSC 8 sequences (`\e]8;params;url\a` / `\e]8;params;url\e\\`)
+  - Active hyperlink URL stored as optional `:hyperlink` key on affected cells
+  - Cells without active hyperlink omit the key (backward compatible)
+  - OSC 8 reset (`\e]8;;\a`) clears the active hyperlink
+  - Supports BEL (`\a`) and ST (`\e\\`) terminators
+  - Supports optional parameters (e.g. `id=myid`) before the URL
+  - Non-OSC-8 OSC sequences (window title, etc.) silently ignored
+  - `State#hyperlink_at(row, col)` — query method, returns URL String or nil
+  - 12 new tests, 393 total, 100% line (884/884) and branch (425/425) coverage maintained
+
+- **`:heading` role** — detect heading elements in terminal grids:
+  - **Underlined**: text on row r, horizontal line (`─`, `═`, `━`) on row r+1 (confidence: 0.9)
+  - **Boxed**: `═══ Title ═══` — horizontal line chars surrounding text on same row (confidence: 0.85)
+  - **Styled standalone**: bold/underlined short text on its own line, surrounded by empty space (confidence: 0.7)
+  - Does not detect dialog borders or lines without preceding text as headings
+  - `Selector#headings(**filters)` (plural) and `Selector#heading(**filters)` (singular, first or nil)
+- **Regex text filter** — `get_by_role(:role, text: /pattern/)` now supports Regexp:
+  - Regexp: uses `match?` for filtering (e.g. `text: /save/i` for case-insensitive)
+  - String: unchanged `include?` behavior (backward compatible)
+  - Gracefully handles elements with nil text
+- **Full branch coverage** — removed stale `# :nocov:` markers on TrueColor path, added malformed SGR test
+- 19 new tests, 412 total, 100% line (927/927) and branch (452/452) coverage
+
 ## 0.1.5
 
 - **Confidence scoring** — each detected element now carries a `confidence` value (0.0–1.0):
